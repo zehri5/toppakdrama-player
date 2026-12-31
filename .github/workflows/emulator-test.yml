@@ -1,0 +1,45 @@
+name: Emulator Test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/emulator-test.yml'
+      - 'TopPakDrama-v2.0.apk'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run emulator test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            adb install -r TopPakDrama-v2.0.apk
+            adb shell am start -n com.toppakdrama.app/.MainActivity
+            sleep 20
+            adb exec-out screencap -p > shot1-home.png
+            adb shell input tap 270 700
+            sleep 25
+            adb exec-out screencap -p > shot2-episode.png
+            sleep 20
+            adb exec-out screencap -p > shot3-playing.png
+            adb shell dumpsys window windows | grep -i toppakdrama > window.txt || true
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots
+          path: |
+            shot1-home.png
+            shot2-episode.png
+            shot3-playing.png
+            window.txt

@@ -1,0 +1,237 @@
+<!DOCTYPE html>
+<html lang="ur">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<!-- Embed request ke saath is page ka origin Referer header mein jaye.
+     Yehi pehchan YouTube ko chahiye; origin parameter akela kaafi nahi. -->
+<meta name="referrer" content="strict-origin-when-cross-origin">
+<title>TopPakDrama Player</title>
+<style>
+  html, body { margin:0; padding:0; background:#000; height:100%; overflow:hidden; }
+  #wrap { position:absolute; top:0; left:0; width:100%; height:100%; background:#000; }
+  #player { position:absolute; top:0; left:0; width:100%; height:100%; border:0; display:block; }
+  #msg {
+    position:absolute; left:0; right:0; bottom:0; display:none;
+    background:rgba(0,0,0,.85); color:#fff; padding:10px 14px;
+    font:14px/1.5 system-ui, sans-serif; text-align:center;
+  }
+</style>
+</head>
+<body>
+<div id="wrap"></div>
+<div id="msg"></div>
+<script>
+(function () {
+  'use strict';
+
+  // ---------------------------------------------------------- parameters
+  // ?v=VIDEO_ID                      sirf ek video
+  // ?list=PLAYLIST_ID&v=VIDEO_ID     playlist, is video se shuru
+  // ?list=PLAYLIST_ID                playlist, pehle video se shuru
+  // ?start=SECONDS                   resume position (optional)
+  // ?index=N                         playlist index (optional)
+  // ?gen=N                           app ki koshish ka number (optional, default 0)
+  // ?autoplay=0                      autoplay band (default on)
+  // ?mute=1                          mute shuru (default off)
+  var q = new URLSearchParams(window.location.search);
+
+  function sanitizeVideoId(s) {
+    return (s && /^[A-Za-z0-9_-]{6,20}$/.test(s)) ? s : '';
+  }
+  function sanitizePlaylistId(s) {
+    return (s && /^[A-Za-z0-9_-]{10,64}$/.test(s)) ? s : '';
+  }
+  function sanitizeInt(s, min, max, dflt) {
+    var n = parseInt(s, 10);
+    if (!isFinite(n)) return dflt;
+    return Math.min(max, Math.max(min, n));
+  }
+
+  var videoId    = sanitizeVideoId(q.get('v'));
+  var playlistId = sanitizePlaylistId(q.get('list'));
+  var startSec   = sanitizeInt(q.get('start'), 0, 86400, 0);
+  var index      = sanitizeInt(q.get('index'), 0, 10000, -1);
+  var autoplay   = q.get('autoplay') !== '0';
+  var mute       = q.get('mute') === '1';
+
+  // App apna generation number ?gen= se bhej sakti hai, ya baad mein
+  // evaluateJavascript se GEN badal sakti hai — dono chalte hain.
+  window.GEN = sanitizeInt(q.get('gen'), 0, 2147483647, 0);
+  window.player = null;
+
+  var msgEl = document.getElementById('msg');
+  function showMsg(text) {
+    msgEl.textContent = text;
+    msgEl.style.display = text ? 'block' : 'none';
+  }
+
+  // ---------------------------------------------------------- app bridge
+  // window.AndroidBridge ho to events bhejo, na ho to page akeli chale.
+  // Har call guarded hai — bridge ka koi method missing ho to error nahi.
+  function bridgeCall(name) {
+    try {
+      var b = window.AndroidBridge;
+      if (b && typeof b[name] === 'function') {
+        b[name].apply(b, Array.prototype.slice.call(arguments, 1));
+      }
+    } catch (e) { /* bridge ki ghalti page ko na roke */ }
+  }
+
+  function fail(code, text) {
+    showMsg(text + ' (Error code: ' + code + ')');
+    bridgeCall('onPlayerError', window.GEN, code);
+    bridgeCall('onError', window.GEN, code);
+  }
+
+  if (!videoId && !playlistId) {
+    fail(2, 'Video nahi mila. Link mein ?v=VIDEO_ID lazmi hai.');
+    return;
+  }
+
+  // ---------------------------------------------------------- iframe (haath se)
+  // YT.Player ko iframe khud banane dein to us par referrerpolicy nahi
+  // lagta aur embed request bina Referer ke jati hai — phone par yehi
+  // error 150 ki wajah bani thi. Is liye iframe yahan haath se banta hai.
+  var origin = window.location.origin;
+  var params = new URLSearchParams({
+    enablejsapi: '1',
+    origin: origin,
+    widget_referrer: origin,
+    autoplay: autoplay ? '1' : '0',
+    mute: mute ? '1' : '0',
+    modestbranding: '1',
+    rel: '0',
+    playsinline: '1',
+    fs: '1',
+    controls: '1',
+    iv_load_policy: '3'
+  });
+  if (playlistId) params.set('list', playlistId);
+  if (startSec > 0) params.set('start', String(startSec));
+  if (playlistId && index >= 0) params.set('index', String(index));
+
+  var embedPath = videoId
+    ? 'https://www.youtube.com/embed/' + videoId
+    : 'https://www.youtube.com/embed/videoseries';
+
+  var iframe = document.createElement('iframe');
+  iframe.id = 'player';
+  iframe.src = embedPath + '?' + params.toString();
+  iframe.title = 'YouTube video player';
+  iframe.setAttribute('referrerpolicy', 'strict-origin-when-cross-origin');
+  iframe.setAttribute('allow',
+    'accelerometer; autoplay; clipboard-write; encrypted-media; ' +
+    'gyroscope; picture-in-picture; web-share; fullscreen');
+  iframe.setAttribute('allowfullscreen', '');
+  iframe.setAttribute('frameborder', '0');
+  document.getElementById('wrap').appendChild(iframe);
+
+  // ---------------------------------------------------------- commands (app se)
+  // App seedha window.player bhi istemal kar sakti hai (purana contract),
+  // aur ye TPD commands bhi hain. Ready se pehle aayi command queue ho
+  // jati hai aur ready hote hi chal jati hai.
+  var ready = false;
+  var queue = [];
+  function whenReady(fn) {
+    if (ready && window.player) { try { fn(window.player); } catch (e) {} }
+    else queue.push(fn);
+  }
+
+  window.TPD = {
+    play:  function () { whenReady(function (p) { p.playVideo(); }); },
+    pause: function () { whenReady(function (p) { p.pauseVideo(); }); },
+    seek:  function (seconds) {
+      var s = Math.max(0, Number(seconds) || 0);
+      whenReady(function (p) { p.seekTo(s, true); });
+    },
+    setSpeed: function (rate) {
+      var r = Number(rate);
+      if (!isFinite(r) || r <= 0) return;
+      whenReady(function (p) { p.setPlaybackRate(r); });
+    },
+    loadVideo: function (id, startSeconds) {
+      var vid = sanitizeVideoId(String(id || ''));
+      if (!vid) { fail(2, 'Ghalat video id.'); return; }
+      showMsg('');
+      whenReady(function (p) {
+        p.loadVideoById({ videoId: vid, startSeconds: Math.max(0, Number(startSeconds) || 0) });
+      });
+    },
+    loadPlaylist: function (listId, idx, startSeconds) {
+      var lid = sanitizePlaylistId(String(listId || ''));
+      if (!lid) { fail(2, 'Ghalat playlist id.'); return; }
+      showMsg('');
+      whenReady(function (p) {
+        p.loadPlaylist({
+          listType: 'playlist', list: lid,
+          index: sanitizeInt(idx, 0, 10000, 0),
+          startSeconds: Math.max(0, Number(startSeconds) || 0)
+        });
+      });
+    },
+    getState: function () {
+      try { return window.player ? window.player.getPlayerState() : -1; }
+      catch (e) { return -1; }
+    }
+  };
+
+  // ---------------------------------------------------------- IFrame API
+  var lastVideoId = '';
+  var timeTimer = null;
+
+  function sendTimeAndVideo() {
+    try {
+      var p = window.player;
+      if (!p || !p.getCurrentTime) return;
+      bridgeCall('onTime', window.GEN, p.getCurrentTime() || 0, p.getDuration() || 0);
+      var data = p.getVideoData ? p.getVideoData() : null;
+      if (data && data.video_id && data.video_id !== lastVideoId) {
+        lastVideoId = data.video_id;
+        bridgeCall('onPlaylistVideo', window.GEN, data.video_id, data.title || '');
+      }
+    } catch (e) { /* ignore */ }
+  }
+
+  window.onYouTubeIframeAPIReady = function () {
+    window.player = new YT.Player('player', {
+      events: {
+        onReady: function () {
+          ready = true;
+          bridgeCall('onReady', window.GEN);
+          if (mute) { try { window.player.mute(); } catch (e) {} }
+          if (autoplay) { try { window.player.playVideo(); } catch (e) {} }
+          var pending = queue; queue = [];
+          pending.forEach(function (fn) {
+            try { fn(window.player); } catch (e) {}
+          });
+          if (timeTimer) clearInterval(timeTimer);
+          timeTimer = setInterval(sendTimeAndVideo, 500);
+          sendTimeAndVideo();
+        },
+        onStateChange: function (e) {
+          // -1 unstarted, 0 ended, 1 playing, 2 paused, 3 buffering, 5 cued
+          if (e.data === 1) showMsg('');
+          bridgeCall('onState', window.GEN, e.data);
+          bridgeCall('onStateChange', window.GEN, e.data);
+          sendTimeAndVideo();
+        },
+        onError: function (e) {
+          // 2 ghalat parameter, 5 HTML5 player error, 100 video nahi mila/
+          // private, 101/150 embed band (channel ki taraf se)
+          fail(e.data, 'Video nahi chal saka.');
+        }
+      }
+    });
+  };
+
+  var tag = document.createElement('script');
+  tag.src = 'https://www.youtube.com/iframe_api';
+  tag.onerror = function () {
+    fail(-2, 'Player load nahi ho saka. Internet check karein.');
+  };
+  document.head.appendChild(tag);
+})();
+</script>
+</body>
+</html>

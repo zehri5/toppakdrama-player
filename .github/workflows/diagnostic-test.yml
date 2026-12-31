@@ -1,0 +1,83 @@
+name: Diagnostic Test
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/diagnostic-test.yml'
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Enable KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Run diagnostic emulator test
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          script: |
+            set +e
+            adb install -r TopPakDrama-v2.0.apk
+            adb shell am start -n com.toppakdrama.app/.MainActivity
+            sleep 20
+            adb exec-out screencap -p > diag1-home.png
+            adb shell input tap 270 1350
+            sleep 25
+            adb exec-out screencap -p > diag2-app-drama.png
+            adb shell uiautomator dump /sdcard/ui1.xml >/dev/null 2>&1
+            adb pull /sdcard/ui1.xml ui1.xml >/dev/null 2>&1
+            adb shell input swipe 900 1180 200 1180 300
+            sleep 2
+            adb shell uiautomator dump /sdcard/ui2.xml >/dev/null 2>&1
+            adb pull /sdcard/ui2.xml ui2.xml >/dev/null 2>&1
+            python3 - <<'PY'
+            import re, subprocess
+            tapped = False
+            for f in ('ui2.xml', 'ui1.xml'):
+                try:
+                    data = open(f, encoding='utf-8', errors='ignore').read()
+                except Exception:
+                    continue
+                m = re.search(r'text="[^"]*Test Video[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', data)
+                if m:
+                    x = (int(m.group(1)) + int(m.group(3))) // 2
+                    y = (int(m.group(2)) + int(m.group(4))) // 2
+                    print('Test Video chip at', x, y)
+                    subprocess.run(['adb', 'shell', 'input', 'tap', str(x), str(y)])
+                    tapped = True
+                    break
+            print('test-video-chip-tapped:', tapped)
+            PY
+            sleep 25
+            adb exec-out screencap -p > diag3-app-testvideo.png
+            adb shell am start -a android.intent.action.VIEW -d 'https://zehri5.github.io/toppakdrama-player/?v=M7lc1UVf-VE'
+            sleep 20
+            adb shell input tap 540 600
+            sleep 15
+            adb exec-out screencap -p > diag4-chrome-testvideo.png
+            adb shell am start -a android.intent.action.VIEW -d 'https://zehri5.github.io/toppakdrama-player/?v=8yslaApEuH4'
+            sleep 20
+            adb shell input tap 540 600
+            sleep 15
+            adb exec-out screencap -p > diag5-chrome-drama.png
+            adb shell dumpsys window windows | grep -iE 'toppakdrama|chrome' > window.txt || true
+      - name: Upload screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: diagnostic-screenshots
+          path: |
+            diag1-home.png
+            diag2-app-drama.png
+            diag3-app-testvideo.png
+            diag4-chrome-testvideo.png
+            diag5-chrome-drama.png
+            ui1.xml
+            ui2.xml
+            window.txt

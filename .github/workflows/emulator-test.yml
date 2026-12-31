@@ -27,7 +27,7 @@ jobs:
             adb shell am start -n com.toppakdrama.app/.MainActivity
             sleep 20
             adb exec-out screencap -p > shot1-home.png
-            adb shell input tap 270 700
+            adb shell input tap 270 1350
             sleep 25
             adb exec-out screencap -p > shot2-episode.png
             sleep 20

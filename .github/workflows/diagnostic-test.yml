@@ -14,6 +14,26 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      - name: Write tap script
+        run: |
+          cat > tap_test_video.py <<'PYEOF'
+          import re, subprocess
+          tapped = False
+          for f in ('ui2.xml', 'ui1.xml'):
+              try:
+                  data = open(f, encoding='utf-8', errors='ignore').read()
+              except Exception:
+                  continue
+              m = re.search(r'text="[^"]*Test Video[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', data)
+              if m:
+                  x = (int(m.group(1)) + int(m.group(3))) // 2
+                  y = (int(m.group(2)) + int(m.group(4))) // 2
+                  print('Test Video chip at', x, y)
+                  subprocess.run(['adb', 'shell', 'input', 'tap', str(x), str(y)])
+                  tapped = True
+                  break
+          print('test-video-chip-tapped:', tapped)
+          PYEOF
       - name: Run diagnostic emulator test
         uses: reactivecircus/android-emulator-runner@v2
         with:
@@ -36,24 +56,7 @@ jobs:
             sleep 2
             adb shell uiautomator dump /sdcard/ui2.xml >/dev/null 2>&1
             adb pull /sdcard/ui2.xml ui2.xml >/dev/null 2>&1
-            python3 - <<'PY'
-            import re, subprocess
-            tapped = False
-            for f in ('ui2.xml', 'ui1.xml'):
-                try:
-                    data = open(f, encoding='utf-8', errors='ignore').read()
-                except Exception:
-                    continue
-                m = re.search(r'text="[^"]*Test Video[^"]*"[^>]*bounds="\[(\d+),(\d+)\]\[(\d+),(\d+)\]"', data)
-                if m:
-                    x = (int(m.group(1)) + int(m.group(3))) // 2
-                    y = (int(m.group(2)) + int(m.group(4))) // 2
-                    print('Test Video chip at', x, y)
-                    subprocess.run(['adb', 'shell', 'input', 'tap', str(x), str(y)])
-                    tapped = True
-                    break
-            print('test-video-chip-tapped:', tapped)
-            PY
+            python3 tap_test_video.py
             sleep 25
             adb exec-out screencap -p > diag3-app-testvideo.png
             adb shell am start -a android.intent.action.VIEW -d 'https://zehri5.github.io/toppakdrama-player/?v=M7lc1UVf-VE'
